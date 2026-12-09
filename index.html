@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CivixX – Bildungseinrichtungen in Leipzig</title>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <style>
     :root {
       color-scheme: light;
@@ -275,9 +275,20 @@
     </nav>
   </main>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
+  <!-- Ohne defer: das Skript darunter braucht L sofort. -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script>
     'use strict';
+
+    const message = document.getElementById('message');
+    const form = document.getElementById('search');
+    const addressInput = document.getElementById('address');
+    const mapElement = document.getElementById('map');
+    const searchButton = document.getElementById('search-button');
+    const locationButton = document.getElementById('location-button');
+    const accountButton = document.getElementById('account-button');
+    const loginMenu = document.getElementById('login-menu');
+    const savedList = document.getElementById('saved-list');
 
     const maxBounds = L.latLngBounds([51.12, 12.00], [51.56, 12.75]);
     const map = L.map('map', {
@@ -297,28 +308,40 @@
       mapElement.setAttribute('aria-busy', 'false');
     });
 
-    const message = document.getElementById('message');
-    const form = document.getElementById('search');
-    const addressInput = document.getElementById('address');
-    const mapElement = document.getElementById('map');
-    const searchButton = document.getElementById('search-button');
-    const locationButton = document.getElementById('location-button');
     const markers = L.layerGroup().addTo(map);
 
     let searchAbortController = null;
     let messageTimer = null;
 
-    const geocodeCache = new Map();
+    // --- Speicher ----------------------------------------------------------
+
+    function readJson(key, fallback) {
+      try {
+        const value = JSON.parse(localStorage.getItem(key));
+        return value ?? fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    function writeJson(key, value) {
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+      } catch {
+        // Speicher voll oder gesperrt (privater Modus): dann eben nur für diese Sitzung.
+      }
+    }
+
     const geocodeCacheKey = 'geocodeCache';
     const geocodeCacheTtl = 24 * 60 * 60 * 1000;
+    const geocodeCacheMax = 50;
+    const geocodeCache = new Map();
 
-    function readGeocodeCache() {
-      try {
-        const cached = JSON.parse(localStorage.getItem(geocodeCacheKey) || '{}');
-        return Object.entries(cached).filter(([, value]) => Date.now() < value.expires);
-      } catch {
-        return [];
-    }
+    const storedCache = readJson(geocodeCacheKey, {});
+    if (storedCache && typeof storedCache === 'object') {
+      Object.entries(storedCache)
+        .filter(([, value]) => value && Date.now() < value.expires)
+        .forEach(([key, value]) => geocodeCache.set(key, value));
     }
 
     function getGeocodeCache(key) {
@@ -327,25 +350,28 @@
     }
 
     function setGeocodeCache(key, result) {
+      geocodeCache.delete(key);
       geocodeCache.set(key, { result, expires: Date.now() + geocodeCacheTtl });
-      const stored = Object.fromEntries(geocodeCache);
-      localStorage.setItem(geocodeCacheKey, JSON.stringify(stored));
+      for (const [oldKey, value] of geocodeCache) {
+        if (geocodeCache.size <= geocodeCacheMax && value.expires > Date.now()) break;
+        geocodeCache.delete(oldKey); // abgelaufen oder zu viele: älteste zuerst weg
+      }
+      writeJson(geocodeCacheKey, Object.fromEntries(geocodeCache));
     }
 
-    readGeocodeCache().forEach(([key, value]) => geocodeCache.set(key, value));
-
-    const accountButton = document.getElementById('account-button');
-    const loginMenu = document.getElementById('login-menu');
-    const savedList = document.getElementById('saved-list');
-    const savedPlaces = JSON.parse(localStorage.getItem('savedPlaces') || '[]');
+    const maxSavedPlaces = 50;
+    const isPlace = place => place && typeof place.label === 'string' &&
+      Number.isFinite(place.lat) && Number.isFinite(place.lng);
+    const storedPlaces = readJson('savedPlaces', []);
+    const savedPlaces = Array.isArray(storedPlaces) ? storedPlaces.filter(isPlace).slice(-maxSavedPlaces) : [];
 
     function savePlacesToStorage() {
-      localStorage.setItem('savedPlaces', JSON.stringify(savedPlaces));
+      writeJson('savedPlaces', savedPlaces);
       renderSavedPlaces();
     }
 
     function renderSavedPlaces() {
-      savedList.innerHTML = '';
+      savedList.replaceChildren();
 
       if (!savedPlaces.length) {
         const p = document.createElement('p');
@@ -382,6 +408,8 @@
 
     renderSavedPlaces();
 
+    // --- Karte und Suche ---------------------------------------------------
+
     function showMessage(text) {
       clearTimeout(messageTimer);
       message.textContent = text;
@@ -397,7 +425,7 @@
       return L.marker([lat, lon], { title: text }).addTo(markers).bindPopup(text);
     }
 
-    async function geocode(query) {
+    async function geocode(query, signal) {
       const url = new URL('https://nominatim.openstreetmap.org/search');
       url.searchParams.set('q', query);
       url.searchParams.set('format', 'jsonv2');
@@ -410,21 +438,23 @@
       const cached = getGeocodeCache(cacheKey);
       if (cached) return cached;
 
-      const response = await fetch(url, { signal: searchAbortController.signal });
+      const response = await fetch(url, { signal });
       if (!response.ok) throw new Error('network');
       const results = await response.json();
-      const result = results.length ? results[0] : null;
+      const result = Array.isArray(results) && results.length ? results[0] : null;
       if (result) setGeocodeCache(cacheKey, result);
       return result;
     }
 
+    // Nominatim erlaubt keine Suche bei jedem Tastendruck (Autocomplete):
+    // gesucht wird nur beim Absenden des Formulars.
     async function searchAddress(query) {
       searchAbortController?.abort();
       searchAbortController = new AbortController();
       searchButton.disabled = true;
 
       try {
-        const result = await geocode(query);
+        const result = await geocode(query, searchAbortController.signal);
         if (!result) {
           showMessage('Es wurde keine passende Adresse gefunden.');
           return;
@@ -432,13 +462,13 @@
 
         const lat = parseFloat(result.lat);
         const lon = parseFloat(result.lon);
-        if (!maxBounds.contains([lat, lon])) {
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !maxBounds.contains([lat, lon])) {
           showMessage('Diese Adresse liegt außerhalb des unterstützten Bereichs.');
           return;
         }
 
         map.setView([lat, lon], 15);
-        setMarker(lat, lon, result.display_name);
+        setMarker(lat, lon, String(result.display_name ?? query));
       } catch (error) {
         if (error.name !== 'AbortError') showMessage('Die Suche ist fehlgeschlagen. Bitte später erneut versuchen.');
       } finally {
@@ -446,23 +476,10 @@
       }
     }
 
-    let debounceTimer = null;
-
-    function debouncedSearch(query) {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => searchAddress(query), 350);
-    }
-
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      clearTimeout(debounceTimer);
       const query = addressInput.value.trim();
       if (query) await searchAddress(query);
-    });
-
-    addressInput.addEventListener('input', () => {
-      const query = addressInput.value.trim();
-      if (query.length >= 3) debouncedSearch(query);
     });
 
     locationButton.addEventListener('click', () => {
@@ -474,6 +491,7 @@
       locationButton.disabled = true;
       navigator.geolocation.getCurrentPosition(
         position => {
+          locationButton.disabled = false;
           const { latitude: lat, longitude: lon } = position.coords;
           if (!maxBounds.contains([lat, lon])) {
             showMessage('Dein Standort liegt außerhalb des unterstützten Bereichs.');
@@ -482,17 +500,24 @@
           map.setView([lat, lon], 15);
           setMarker(lat, lon, 'Mein Standort');
         },
-        () => showMessage('Standort konnte nicht ermittelt werden.'),
+        () => {
+          locationButton.disabled = false;
+          showMessage('Standort konnte nicht ermittelt werden.');
+        },
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
       );
-      locationButton.disabled = false;
     });
 
     map.on('click', event => {
       const { lat, lng } = event.latlng;
       const label = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
       setMarker(lat, lng, label);
+      if (savedPlaces.some(place => place.label === label)) return;
       savedPlaces.push({ label, lat, lng });
+      if (savedPlaces.length > maxSavedPlaces) {
+        savedPlaces.splice(0, savedPlaces.length - maxSavedPlaces);
+        showMessage(`Es werden höchstens ${maxSavedPlaces} Orte gemerkt, der älteste wurde entfernt.`);
+      }
       savePlacesToStorage();
     });
   </script>

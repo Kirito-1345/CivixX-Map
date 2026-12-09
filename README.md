@@ -1,4 +1,6 @@
-# CivixX
+# CivixX (alte Version)
+
+> Dieses Repository ist die frühere, statische Version. Weiterentwickelt wird CivixX unter [Kirito-1345/CivixX](https://github.com/Kirito-1345/CivixX).
 
 CivixX ist eine interaktive Karte für Bildungseinrichtungen in und um Leipzig. Nutzer können Orte entdecken, Adressen suchen und ihren Standort auf der Karte anzeigen lassen.
 
@@ -24,7 +26,7 @@ CivixX ist eine interaktive Karte für Bildungseinrichtungen in und um Leipzig. 
 
 ## Technologie
 
-Die Seite nutzt Leaflet für die Kartendarstellung und OpenStreetMap für Kartendaten und Adresssuche. Suchergebnisse werden vorübergehend zwischengespeichert, um wiederholte Anfragen zu vermeiden.
+Die Seite nutzt Leaflet für die Kartendarstellung und OpenStreetMap für Kartendaten und Adresssuche. Gesucht wird erst beim Absenden (keine Suche bei jedem Tastendruck, wie es die Nominatim-Nutzungsrichtlinie verlangt). Suchergebnisse werden einen Tag lang zwischengespeichert (höchstens 50), um wiederholte Anfragen zu vermeiden. Leaflet wird mit Prüfsumme (Subresource Integrity) von unpkg geladen.
 
 ## Entwicklung
 
